@@ -100,3 +100,36 @@ export function createServer({ store, auth, base = "/management/consumer-labels"
     }
   });
 }
+
+/** Настройки из окружения (backend/.env). Ошибка — сервер не запускается. */
+export function loadConfig(env) {
+  if (!env.SESSION_SECRET) throw new Error("Не задан SESSION_SECRET в .env (openssl rand -hex 32).");
+  const authOff = env.AUTH === "off";
+  if (!authOff && !env.DATABASE_URL) throw new Error("Не задан DATABASE_URL в .env (тот же, что у сайта). Для разработки без входа: AUTH=off.");
+  return {
+    port: Number(env.PORT) || 3430,
+    host: env.HOST || "127.0.0.1",
+    dataDir: env.DATA_DIR || join(ROOT, "data"),
+    secret: env.SESSION_SECRET,
+    databaseUrl: env.DATABASE_URL,
+    authOff,
+  };
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+  const { createAuth, psqlCheckToken } = await import("./auth.js");
+  let config;
+  try {
+    config = loadConfig(process.env);
+  } catch (e) {
+    console.error(e.message);
+    process.exit(1);
+  }
+  const auth = config.authOff
+    ? { sessionOk: () => true, login: async () => ({ cookie: "cl_session=dev; Path=/" }) }
+    : createAuth({ secret: config.secret, checkToken: psqlCheckToken(config.databaseUrl) });
+  if (config.authOff) console.warn("ВНИМАНИЕ: AUTH=off — вход без PIN, только для разработки.");
+  createServer({ store: createStore(config.dataDir), auth }).listen(config.port, config.host, () => {
+    console.log(`Потребительские этикетки: http://${config.host}:${config.port}/management/consumer-labels/`);
+  });
+}
