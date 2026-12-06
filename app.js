@@ -237,7 +237,7 @@ async function apply() {
     }
     download(makeZip(files), `Этикетки_${date}.zip`, "application/zip");
     state.busy = "";
-    show("ok", `Архив готов: ${files.length} этикеток, ${chosen.length} чаёв.`);
+    show("ok", `Архив готов: ${plural(files.length, "этикетка", "этикетки", "этикеток")}, ${plural(chosen.length, "чай", "чая", "чаёв")}.`);
   } catch (e) {
     state.busy = "";
     report(e);
@@ -245,6 +245,12 @@ async function apply() {
 }
 
 // ---------- Отрисовка ----------
+
+function plural(n, one, few, many) {
+  const m10 = n % 10, m100 = n % 100;
+  const word = m10 === 1 && m100 !== 11 ? one : m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14) ? few : many;
+  return `${n} ${word}`;
+}
 
 function h(tag, props = {}, ...children) {
   const el = document.createElement(tag);
@@ -258,21 +264,32 @@ function h(tag, props = {}, ...children) {
   return el;
 }
 
+function statusNode(problem) {
+  return problem ? h("span", { className: "status-err" }, problem) : h("span", { className: "status-ok" }, "✓ готов");
+}
+
 function row(p) {
-  const problem = presetProblem(p);
   const qty = parseQuantities(p.qtyText);
-  const name = h("input", { className: "input", value: p.name, maxlength: 100, "aria-label": "Название чая",
+  const status = h("td", {});
+  const tr = h("tr", {});
+  // Ввод обновляет только эту строку: перерисовка всей таблицы съедала бы нажатие кнопки сразу после ввода.
+  const refresh = () => {
+    const problem = presetProblem(p);
+    status.replaceChildren(statusNode(problem));
+    tr.className = problem && state.checked.has(p.id) ? "problem" : "";
+  };
+  const name = h("input", { className: "input", value: p.name, maxlength: 100, "aria-label": "Название чая", "data-key": `${p.id}:name`,
     oninput: (e) => { p.name = e.target.value; state.dirty = true; renderTop(); } });
-  const qtyInput = h("input", { className: "input" + (qty.error ? " invalid" : ""), value: p.qtyText, placeholder: "2, 6, 10, 15, 20 или 100, 250", "aria-label": "Количества",
-    oninput: (e) => { p.qtyText = e.target.value; state.dirty = true; e.target.classList.toggle("invalid", Boolean(parseQuantities(p.qtyText).error)); renderTop(); },
-    onchange: () => render() });
-  return h("tr", { className: problem && state.checked.has(p.id) ? "problem" : "" },
+  const qtyInput = h("input", { className: "input" + (qty.error ? " invalid" : ""), value: p.qtyText, placeholder: "2, 6, 10, 15, 20 или 100, 250", "aria-label": "Количества", "data-key": `${p.id}:qty`,
+    oninput: (e) => { p.qtyText = e.target.value; state.dirty = true; e.target.classList.toggle("invalid", Boolean(parseQuantities(p.qtyText).error)); refresh(); renderTop(); } });
+  refresh();
+  tr.append(
     h("td", { className: "c-check" }, h("input", { type: "checkbox", checked: state.checked.has(p.id), "aria-label": `Печатать ${p.name}`,
-      onchange: (e) => { e.target.checked ? state.checked.add(p.id) : state.checked.delete(p.id); saveChecked(); render(); } })),
+      onchange: (e) => { e.target.checked ? state.checked.add(p.id) : state.checked.delete(p.id); saveChecked(); refresh(); renderCount(); } })),
     h("td", { className: "c-name" }, name),
     h("td", { className: "c-qty" }, qtyInput),
     h("td", { className: "c-file" }, h("div", {}, p.templateName), h("button", { className: "link", onclick: () => replaceTemplate(p) }, "Заменить шаблон")),
-    h("td", {}, problem ? h("span", { className: "status-err" }, problem) : h("span", { className: "status-ok" }, "✓ готов")),
+    status,
     h("td", { className: "nowrap" },
       h("button", { className: "link", onclick: () => preview(p) }, "Посмотреть"),
       h("button", { className: "link danger", onclick: () => {
@@ -282,9 +299,15 @@ function row(p) {
         saveChecked();
         markDirty();
       } }, "Удалить")));
+  return tr;
 }
 
 let topEl = null;
+let countEl = null;
+function renderCount() {
+  if (countEl && !state.busy) countEl.textContent = `Отмечено: ${state.presets.filter((p) => state.checked.has(p.id)).length} из ${state.presets.length}`;
+}
+
 function renderTop() {
   const saveBtn = topEl?.querySelector("[data-save]");
   if (saveBtn) {
@@ -293,7 +316,19 @@ function renderTop() {
   }
 }
 
+/** Перерисовка всей страницы с сохранением поля, где стоит курсор (иначе ввод и Tab теряют фокус). */
 function render() {
+  const active = document.activeElement;
+  const key = active?.dataset?.key;
+  const sel = key ? [active.selectionStart, active.selectionEnd] : null;
+  draw();
+  if (key) {
+    const el = app.querySelector(`[data-key="${key}"]`);
+    if (el) { el.focus(); try { el.setSelectionRange(...sel); } catch { /* поле без выделения */ } }
+  }
+}
+
+function draw() {
   if (state.sessionLost && !state.presets.length) {
     app.replaceChildren(h("h1", {}, "Потребительские этикетки"),
       h("div", { className: "alert" }, "Доступ закрыт. Откройте инструмент из админки → «Менеджмент» (PIN-код)."));
@@ -313,7 +348,8 @@ function render() {
     h("button", { className: "btn secondary", onclick: () => { state.presets.forEach((p) => state.checked.add(p.id)); saveChecked(); render(); } }, "Выбрать все"),
     h("button", { className: "btn secondary", onclick: () => { state.checked.clear(); saveChecked(); render(); } }, "Снять все"),
     h("button", { className: "btn", onclick: apply, disabled: busy }, "Применить — скачать архив"),
-    h("span", { className: "muted" }, state.busy || `Отмечено: ${state.presets.filter((p) => state.checked.has(p.id)).length} из ${state.presets.length}`));
+    countEl = h("span", { className: "muted" }, state.busy || ""));
+  renderCount();
 
   const messages = [];
   if (state.sessionLost) messages.push(h("div", { className: "alert" }, "Сеанс истёк. Откройте инструмент заново из «Менеджмента». Несохранённые изменения на этой странице пропадут при закрытии."));

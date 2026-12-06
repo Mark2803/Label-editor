@@ -64,6 +64,7 @@ export function createStore(dataDir) {
 
   function addTemplate(name, bytes) {
     const id = newId("t");
+    mkdirSync(templatesDir, { recursive: true });
     writeAtomic(templatePath(id), bytes);
     return { id, name: String(name).slice(0, 200), size: bytes.length };
   }
