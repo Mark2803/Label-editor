@@ -32,6 +32,6 @@ test("uniqueNames: повтор получает « (2)»", () => {
 });
 
 test("labelFileName", () => {
-  assert.equal(labelFileName("Шу пуэр", 20, "шт", "06.12.2026"), "Шу пуэр/Шу пуэр_20шт_06.12.2026.pdf");
-  assert.equal(labelFileName("Габа", 250, "г", "06.12.2026"), "Габа/Габа_250г_06.12.2026.pdf");
+  assert.equal(labelFileName("Габа", "Габа 20 шт.pdf", "07.12.2026"), "Габа/Габа 20 шт_07.12.2026.pdf");
+  assert.equal(labelFileName("Габа", "a/b:c.PDF", "07.12.2026"), "Габа/abc_07.12.2026.pdf");
 });

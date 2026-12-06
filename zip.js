@@ -93,6 +93,7 @@ export function uniqueNames(names) {
   });
 }
 
-export function labelFileName(tea, qty, unit, date) {
-  return `${tea}/${tea}_${qty}${safeName(unit || "шт")}_${date}.pdf`;
+/** «Габа» + «Габа 20 шт.pdf» → «Габа/Габа 20 шт_07.12.2026.pdf». */
+export function labelFileName(tea, fileName, date) {
+  return `${tea}/${safeName(String(fileName).replace(/\.pdf$/i, ""))}_${date}.pdf`;
 }

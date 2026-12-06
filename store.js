@@ -1,4 +1,4 @@
-// Хранение на диске: шаблоны (data/templates/<id>.pdf) и преднастройки (data/presets.json).
+// Хранение на диске: заготовки этикеток (data/templates/<id>.pdf) и чаи — группы этикеток (data/presets.json).
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -29,7 +29,11 @@ export function createStore(dataDir) {
 
   function listPresets() {
     if (!existsSync(presetsFile)) return { version: 0, presets: [] };
-    return JSON.parse(readFileSync(presetsFile, "utf8"));
+    const data = JSON.parse(readFileSync(presetsFile, "utf8"));
+    // До 07.12.2026 чай хранил один шаблон и список количеств — читаем как группу из одной этикетки.
+    const presets = data.presets.map((p) => (Array.isArray(p.labels) ? p
+      : { id: p.id, name: p.name, labels: [{ templateId: p.templateId, name: p.templateName }] }));
+    return { version: data.version, presets };
   }
 
   function validate(presets) {
@@ -41,14 +45,17 @@ export function createStore(dataDir) {
       ids.add(p.id);
       const name = typeof p.name === "string" ? p.name.trim() : "";
       if (!name || name.length > 100) bad("Название чая — от 1 до 100 символов.");
-      const path = templatePath(p.templateId);
-      if (!path || !existsSync(path)) bad(`У «${name}» нет шаблона — загрузите его заново.`);
-      const q = p.quantities;
-      if (!Array.isArray(q) || q.length > 30 || !q.every((n) => Number.isInteger(n) && n >= 1 && n <= 999)) {
-        bad(`У «${name}» количества — целые числа от 1 до 999, не больше 30 штук.`);
-      }
-      const templateName = String(p.templateName ?? "").slice(0, 200);
-      return { id: p.id, name, templateId: p.templateId, templateName, quantities: q };
+      const labels = p.labels;
+      if (!Array.isArray(labels) || labels.length < 1 || labels.length > 100) bad(`У «${name}» должно быть от 1 до 100 этикеток.`);
+      return {
+        id: p.id,
+        name,
+        labels: labels.map((l) => {
+          const path = templatePath(l?.templateId);
+          if (!path || !existsSync(path)) bad(`У «${name}» одна из этикеток не найдена на сервере — загрузите её заново.`);
+          return { templateId: l.templateId, name: String(l.name ?? "").slice(0, 200) };
+        }),
+      };
     });
   }
 
@@ -74,7 +81,7 @@ export function createStore(dataDir) {
     return path && existsSync(path) ? readFileSync(path) : null;
   }
 
-  const usedTemplates = () => new Set(listPresets().presets.map((p) => p.templateId));
+  const usedTemplates = () => new Set(listPresets().presets.flatMap((p) => p.labels.map((l) => l.templateId)));
 
   function deleteTemplate(id) {
     const path = templatePath(id);

@@ -315,80 +315,35 @@ export async function extractWords(PDFLib, bytes) {
   return doc.getPages().flatMap((page, i) => groupWords(pageGlyphs(PDFLib, doc, page, i)));
 }
 
-const QTY_LABEL = /^(Количество|Вес|Масса|нетто):$/;
-
-/** Поля по словам шаблона. Подпись: «Количество:», «Вес:», «Масса:», «Масса нетто:»;
- *  единица — первое слово справа на той же строке («шт.», «г», «гр.»). */
-export function findFields(words) {
+/** Место для даты: сразу после «фасовки:» (предпочтительно того, что стоит после «Дата»), через пробел. */
+export function findDate(words) {
   const sameLine = (a, b) => a.pageIndex === b.pageIndex && Math.abs(a.baseline - b.baseline) < 0.5;
-  let qty = null;
-  for (const w of words.filter((x) => QTY_LABEL.test(x.text))) {
-    const unit = words
-      .filter((x) => sameLine(x, w) && x.x0 > w.x1 - 0.01)
-      .sort((a, b) => a.x0 - b.x0)[0];
-    if (unit) { qty = { w, unit }; break; }
-  }
-  if (!qty) throw new LabelError("FIELD_NOT_FOUND", "В шаблоне не нашлось «Количество: … шт.» (или «Вес: … г»)");
-  const date = words.find((x) => x.text === "фасовки:");
-  if (!date) throw new LabelError("FIELD_NOT_FOUND", "В шаблоне не нашлось «Дата фасовки:»");
+  const candidates = words.filter((x) => x.text === "фасовки:");
+  const afterDate = candidates.find((w) => words.some((d) => d.text === "Дата" && sameLine(d, w) && d.x1 <= w.x0 + 0.01));
+  const w = afterDate ?? candidates[0];
+  if (!w) throw new LabelError("FIELD_NOT_FOUND", "В этикетке не нашлось «Дата фасовки:»");
   return {
-    pageIndex: qty.w.pageIndex,
-    size: qty.w.size,
-    qtyLeft: qty.w.x1,
-    qtyRight: qty.unit.x0,
-    qtyBaseline: qty.w.baseline,
-    unit: qty.unit.text.replace(/\.+$/, ""),
-    datePageIndex: date.pageIndex,
-    dateX: date.x1 + (GLYPHS.chars[" "].advance / GLYPHS.unitsPerEm) * date.size,
-    dateBaseline: date.baseline,
-    dateSize: date.size,
+    pageIndex: w.pageIndex,
+    x: w.x1 + (GLYPHS.chars[" "].advance / GLYPHS.unitsPerEm) * w.size,
+    baseline: w.baseline,
+    size: w.size,
   };
 }
 
-/** Координаты полей количества и даты на шаблоне. */
-export async function locateFields(PDFLib, bytes) {
-  return findFields(await extractWords(PDFLib, bytes));
+export async function locateDate(PDFLib, bytes) {
+  return findDate(await extractWords(PDFLib, bytes));
 }
 
-// ---------- Вставка значений ----------
-
-const MIN_SIZE = 6;
-const PAD = 0.3; // зазор до «Количество:» и «шт.», пт
+// ---------- Вставка даты ----------
 
 const textWidth = (text, size) =>
   [...text].reduce((sum, ch) => sum + GLYPHS.chars[ch].advance, 0) * size / GLYPHS.unitsPerEm;
 
-/** Видимые границы текста (без боковых полей первой и последней цифры) относительно начала пера. */
-export function inkBox(text, size) {
-  const chars = [...text].map((ch) => GLYPHS.chars[ch]);
-  const scale = size / GLYPHS.unitsPerEm;
-  const left = chars[0].xMin * scale;
-  const right = (textWidth(text, size) - chars.at(-1).advance * scale) + chars.at(-1).xMax * scale;
-  return { left, width: right - left };
-}
-
-/** «2026-12-06» (значение календаря) → «06.12.2026». */
+/** «2026-12-07» (значение календаря) → «07.12.2026». */
 export function formatDate(iso) {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso));
   if (!m) throw new LabelError("BAD_DATE", "Выберите дату фасовки.");
   return `${m[3]}.${m[2]}.${m[1]}`;
-}
-
-/** Размер и левый край числа количества: по центру промежутка, при нехватке места — мельче (не меньше 6). */
-export function fitQuantity(fields, quantity) {
-  if (!Number.isInteger(quantity) || quantity < 1 || quantity > 999) {
-    throw new LabelError("BAD_QTY", `Количество «${quantity}» — нужно целое число от 1 до 999.`);
-  }
-  const text = String(quantity);
-  const room = fields.qtyRight - fields.qtyLeft - 2 * PAD;
-  let size = fields.size;
-  if (inkBox(text, size).width > room) size = room / inkBox(text, 1).width;
-  if (size < MIN_SIZE) {
-    throw new LabelError("QTY_DOES_NOT_FIT", `Число ${text} не помещается между «Количество:» и «шт.» — раздвиньте место в шаблоне.`);
-  }
-  const ink = inkBox(text, size);
-  const x = (fields.qtyLeft + fields.qtyRight) / 2 - ink.width / 2 - ink.left;
-  return { size, x };
 }
 
 function drawText(PDFLib, page, text, x, baseline, size) {
@@ -400,12 +355,14 @@ function drawText(PDFLib, page, text, x, baseline, size) {
   }
 }
 
-/** Готовая этикетка: шаблон + количество + дата («ДД.ММ.ГГГГ»). Остальное содержимое шаблона не меняется. */
-export async function stampLabel(PDFLib, templateBytes, fields, { quantity, date }) {
+/** Готовая этикетка: заготовка + дата фасовки («ДД.ММ.ГГГГ»). Остальное содержимое (количество, штрихкод) не меняется. */
+export async function stampDate(PDFLib, templateBytes, field, date) {
   if (!/^\d{2}\.\d{2}\.\d{4}$/.test(date)) throw new LabelError("BAD_DATE", "Выберите дату фасовки.");
-  const { size, x } = fitQuantity(fields, quantity);
   const doc = await loadDoc(PDFLib, templateBytes);
-  drawText(PDFLib, doc.getPage(fields.pageIndex), String(quantity), x, fields.qtyBaseline, size);
-  drawText(PDFLib, doc.getPage(fields.datePageIndex), date, fields.dateX, fields.dateBaseline, fields.dateSize);
+  const page = doc.getPage(field.pageIndex);
+  if (field.x + textWidth(date, field.size) > page.getSize().width - 1) {
+    throw new LabelError("DATE_DOES_NOT_FIT", "Дата не помещается после «Дата фасовки:» до края этикетки — сдвиньте надпись в шаблоне.");
+  }
+  drawText(PDFLib, page, date, field.x, field.baseline, field.size);
   return doc.save();
 }

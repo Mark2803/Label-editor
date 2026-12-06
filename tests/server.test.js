@@ -1,6 +1,6 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, existsSync } from "node:fs";
+import { mkdtempSync, readFileSync, existsSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createStore } from "../store.js";
@@ -53,7 +53,8 @@ test("больше 10 МБ → 413 TOO_BIG", async () => {
 test("преднастройки: сохранение с верной версией, 409 на устаревшей, файл не тронут", async () => {
   const t = (await (await upload(PDF)).json()).data;
   const start = (await (await api("/presets")).json()).data;
-  const preset = { id: "p_000000000001", name: "Шу пуэр", templateId: t.id, templateName: t.name, quantities: [2, 6, 250] };
+  const t2 = (await (await upload(PDF, "Шу 6 шт.pdf")).json()).data;
+  const preset = { id: "p_000000000001", name: "Шу пуэр", labels: [{ templateId: t.id, name: t.name }, { templateId: t2.id, name: t2.name }] };
   const ok = await putPresets(start.version, [preset]);
   assert.equal(ok.status, 200);
   const v = (await ok.json()).data.version;
@@ -70,16 +71,16 @@ test("преднастройки: сохранение с верной верс�
 test("преднастройки: неверные данные → 400", async () => {
   const { version } = (await (await api("/presets")).json()).data;
   const bad = [
-    [{ id: "p_000000000002", name: "", templateId: "t_x", templateName: "a", quantities: [2] }],
-    [{ id: "p_000000000002", name: "Шу", templateId: "t_000000000000", templateName: "a", quantities: [2] }],
-    [{ id: "p_000000000002", name: "Шу", templateId: "t_000000000000", templateName: "a", quantities: [1000] }],
+    [{ id: "p_000000000002", name: "", labels: [] }],
+    [{ id: "p_000000000002", name: "Шу", labels: [{ templateId: "t_000000000000", name: "a.pdf" }] }],
+    [{ id: "p_000000000002", name: "Шу", labels: "нет" }],
   ];
   for (const presets of bad) assert.equal((await putPresets(version, presets)).status, 400);
 });
 
 test("используемый шаблон не удаляется (409), неиспользуемый — удаляется", async () => {
   const { presets } = (await (await api("/presets")).json()).data;
-  assert.equal((await api(`/templates/${presets[0].templateId}`, { method: "DELETE" })).status, 409);
+  assert.equal((await api(`/templates/${presets[0].labels[1].templateId}`, { method: "DELETE" })).status, 409);
   const free = (await (await upload(PDF)).json()).data;
   assert.equal((await api(`/templates/${free.id}`, { method: "DELETE" })).status, 200);
   assert.equal(existsSync(join(dataDir, "templates", `${free.id}.pdf`)), false);
@@ -91,6 +92,14 @@ test("вход: хороший токен ставит cookie, плохой — 
   assert.match(ok.headers.get("set-cookie"), /cl_session=x/);
   const bad = await api("/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token: "bad" }) });
   assert.equal(bad.status, 401);
+});
+
+test("старые преднастройки (один шаблон + количества) читаются как группа из одной этикетки", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "cl-old-"));
+  const store = createStore(dir);
+  const t = store.addTemplate("Габа.pdf", PDF);
+  writeFileSync(join(dir, "presets.json"), JSON.stringify({ version: 3, presets: [{ id: "p_000000000009", name: "Габа", templateId: t.id, templateName: "Габа.pdf", quantities: [2, 6] }] }));
+  assert.deepEqual(store.listPresets(), { version: 3, presets: [{ id: "p_000000000009", name: "Габа", labels: [{ templateId: t.id, name: "Габа.pdf" }] }] });
 });
 
 test("без сессии: /me — не вошёл, /presets — 401 NO_SESSION", async () => {

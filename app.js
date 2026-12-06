@@ -1,5 +1,5 @@
 // Страница «Потребительские этикетки». pdf-lib подключён отдельным <script> (глобальный PDFLib).
-import { locateFields, stampLabel, fitQuantity, formatDate, LabelError } from "./core.js";
+import { locateDate, stampDate, formatDate, LabelError } from "./core.js";
 import { makeZip, safeName, uniqueNames, labelFileName } from "./zip.js";
 
 const PDFLib = window.PDFLib;
@@ -8,10 +8,10 @@ const app = document.getElementById("app");
 
 const state = {
   version: 0,
-  presets: [],        // { id, name, templateId, templateName, quantities: number[], qtyText }
+  presets: [],        // чаи: { id, name, labels: [{ templateId, name }] }
   dirty: false,
   checked: new Set(),
-  analysis: new Map(), // templateId → { fields } | { error }
+  analysis: new Map(), // templateId → { field } | { error }
   templates: new Map(), // templateId → Uint8Array
   date: new Date(Date.now() - new Date().getTimezoneOffset() * 60_000).toISOString().slice(0, 10),
   message: null,       // { kind: "alert" | "ok", text, reload? }
@@ -43,25 +43,18 @@ async function api(path, init = {}) {
 
 // ---------- Разбор ----------
 
-function parseQuantities(text) {
-  const parts = text.split(/[\s,;]+/).filter(Boolean);
-  const bad = parts.filter((p) => !/^\d+$/.test(p) || Number(p) < 1 || Number(p) > 999);
-  if (bad.length) return { error: `Количество — целые числа от 1 до 999: «${bad[0]}» не подходит.` };
-  return { quantities: [...new Set(parts.map(Number))] };
+/** Что не так с этикеткой: null — готова. */
+function labelProblem(label) {
+  const a = state.analysis.get(label.templateId);
+  if (!a) return "Проверяется…";
+  return a.error ?? null;
 }
 
-/** Что не так с чаем (для печати): null — всё в порядке. */
-function presetProblem(p) {
-  const q = parseQuantities(p.qtyText);
-  if (q.error) return q.error;
-  if (!q.quantities.length) return "Впишите количества, например: 2, 6, 10.";
-  const a = state.analysis.get(p.templateId);
-  if (!a) return "Шаблон проверяется…";
-  if (a.error) return a.error;
-  for (const n of q.quantities) {
-    try { fitQuantity(a.fields, n); } catch (e) { return e.message; }
-  }
-  return null;
+/** Что мешает печати чая: null — всё в порядке. */
+function teaProblem(p) {
+  if (!p.labels.length) return "Нет этикеток — добавьте PDF.";
+  const bad = p.labels.find((l) => labelProblem(l));
+  return bad ? `${bad.name}: ${labelProblem(bad)}` : null;
 }
 
 async function templateBytes(id) {
@@ -72,7 +65,7 @@ async function templateBytes(id) {
 async function analyze(templateId) {
   if (state.analysis.has(templateId)) return;
   try {
-    state.analysis.set(templateId, { fields: await locateFields(PDFLib, await templateBytes(templateId)) });
+    state.analysis.set(templateId, { field: await locateDate(PDFLib, await templateBytes(templateId)) });
   } catch (e) {
     state.analysis.set(templateId, { error: e instanceof LabelError || e instanceof ApiError ? e.message : "Не удалось прочитать шаблон." });
   }
@@ -108,80 +101,92 @@ function report(e) {
 async function loadPresets() {
   const data = await api("presets");
   state.version = data.version;
-  state.presets = data.presets.map((p) => ({ ...p, qtyText: p.quantities.join(", ") }));
+  state.presets = data.presets;
   state.dirty = false;
   const ids = new Set(state.presets.map((p) => p.id));
   state.checked = new Set([...loadChecked()].filter((id) => ids.has(id)));
   render();
-  for (const p of state.presets) analyze(p.templateId);
+  for (const p of state.presets) for (const l of p.labels) analyze(l.templateId);
 }
 
-function pickPdf() {
+function pickPdfs() {
   return new Promise((resolve) => {
     const input = document.createElement("input");
     input.type = "file";
     input.accept = "application/pdf,.pdf";
-    input.onchange = () => resolve(input.files[0] ?? null);
+    input.multiple = true;
+    input.onchange = () => resolve([...input.files]);
     input.click();
   });
 }
 
-async function uploadTemplate() {
-  const file = await pickPdf();
-  if (!file) return null;
-  const bytes = new Uint8Array(await file.arrayBuffer());
-  const t = await api("templates", {
-    method: "POST",
-    headers: { "Content-Type": "application/pdf", "X-File-Name": encodeURIComponent(file.name) },
-    body: bytes,
-  });
-  state.templates.set(t.id, bytes);
-  return t;
+/** Загружает выбранные PDF на сервер; возвращает этикетки { templateId, name } в порядке имён (1, 2, 10 — по числам). */
+async function uploadLabels() {
+  const files = (await pickPdfs()).sort((x, y) => x.name.localeCompare(y.name, "ru", { numeric: true }));
+  const labels = [];
+  for (const [i, file] of files.entries()) {
+    state.busy = `Загружаю ${i + 1} из ${files.length}…`;
+    render();
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const t = await api("templates", {
+      method: "POST",
+      headers: { "Content-Type": "application/pdf", "X-File-Name": encodeURIComponent(file.name) },
+      body: bytes,
+    });
+    state.templates.set(t.id, bytes);
+    labels.push({ templateId: t.id, name: t.name });
+    analyze(t.id);
+  }
+  state.busy = "";
+  return labels;
 }
 
 const newPresetId = () => "p_" + [...crypto.getRandomValues(new Uint8Array(6))].map((b) => b.toString(16).padStart(2, "0")).join("");
 
+/** Название чая по именам файлов: общее начало («Габа 2 шт», «Габа 6 шт» → «Габа»), иначе первое имя. */
+function teaNameFrom(names) {
+  const bare = names.map((n) => n.replace(/\.pdf$/i, ""));
+  let prefix = bare[0] ?? "";
+  for (const n of bare) while (!n.startsWith(prefix)) prefix = prefix.slice(0, -1);
+  prefix = prefix.replace(/[\s_\-–—.,(]+$/, "").replace(/\s*\d+$/, "").trim();
+  return (prefix.length >= 2 ? prefix : bare[0] ?? "").slice(0, 100) || "Новый чай";
+}
+
 async function addTea() {
   try {
-    const t = await uploadTemplate();
-    if (!t) return;
-    const p = { id: newPresetId(), name: t.name.replace(/\.pdf$/i, ""), templateId: t.id, templateName: t.name, quantities: [], qtyText: "" };
+    const labels = await uploadLabels();
+    if (!labels.length) { render(); return; }
+    const p = { id: newPresetId(), name: teaNameFrom(labels.map((l) => l.name)), labels };
     state.presets.push(p);
     state.checked.add(p.id);
     saveChecked();
     markDirty();
-    analyze(t.id);
-  } catch (e) { report(e); }
+  } catch (e) { state.busy = ""; report(e); }
 }
 
-async function replaceTemplate(p) {
+async function addLabels(p) {
   try {
-    const t = await uploadTemplate();
-    if (!t) return;
-    p.templateId = t.id;
-    p.templateName = t.name;
+    const labels = await uploadLabels();
+    if (!labels.length) { render(); return; }
+    p.labels.push(...labels);
     markDirty();
-    analyze(t.id);
-  } catch (e) { report(e); }
+  } catch (e) { state.busy = ""; report(e); }
 }
 
 async function save() {
   for (const p of state.presets) {
     if (!p.name.trim()) return show("alert", "У одного из чаёв пустое название.");
-    const q = parseQuantities(p.qtyText);
-    if (q.error) return show("alert", `«${p.name}»: ${q.error}`);
+    if (!p.labels.length) return show("alert", `У «${p.name}» нет этикеток — добавьте PDF или удалите чай.`);
   }
   state.busy = "Сохраняю…";
   render();
   try {
-    const presets = state.presets.map((p) => ({
-      id: p.id, name: p.name.trim(), templateId: p.templateId, templateName: p.templateName, quantities: parseQuantities(p.qtyText).quantities,
-    }));
+    const presets = state.presets.map((p) => ({ id: p.id, name: p.name.trim(), labels: p.labels }));
     const { version } = await api("presets", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ baseVersion: state.version, presets }) });
     state.version = version;
     state.dirty = false;
     state.busy = "";
-    show("ok", "Преднастройки сохранены.");
+    show("ok", "Сохранено.");
   } catch (e) {
     state.busy = "";
     report(e);
@@ -199,16 +204,16 @@ function download(bytes, name, type) {
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
-async function preview(p) {
-  const problem = presetProblem(p);
-  if (problem) return show("alert", `«${p.name}»: ${problem}`);
+async function preview(label) {
+  const problem = labelProblem(label);
+  if (problem) return show("alert", `${label.name}: ${problem}`);
+  let date;
+  try { date = formatDate(state.date); } catch (e) { return show("alert", e.message); }
   const tab = window.open("", "_blank"); // открыть сразу, пока действует клик (иначе браузер заблокирует вкладку)
   try {
-    const qty = parseQuantities(p.qtyText).quantities[0];
-    const bytes = await stampLabel(PDFLib, await templateBytes(p.templateId), state.analysis.get(p.templateId).fields, { quantity: qty, date: formatDate(state.date) });
-    const url = URL.createObjectURL(new Blob([bytes], { type: "application/pdf" }));
-    if (tab) tab.location.href = url;
-    else download(bytes, `${safeName(p.name)}_${qty}.pdf`, "application/pdf");
+    const bytes = await stampDate(PDFLib, await templateBytes(label.templateId), state.analysis.get(label.templateId).field, date);
+    if (tab) tab.location.href = URL.createObjectURL(new Blob([bytes], { type: "application/pdf" }));
+    else download(bytes, labelFileName("", label.name, date).slice(1), "application/pdf");
   } catch (e) {
     tab?.close();
     report(e);
@@ -220,19 +225,19 @@ async function apply() {
   try { date = formatDate(state.date); } catch (e) { return show("alert", e.message); }
   const chosen = state.presets.filter((p) => state.checked.has(p.id));
   if (!chosen.length) return show("alert", "Отметьте галочками чаи, для которых нужны этикетки.");
-  const problems = chosen.map((p) => [p, presetProblem(p)]).filter(([, e]) => e);
+  const problems = chosen.map((p) => [p, teaProblem(p)]).filter(([, e]) => e);
   if (problems.length) return show("alert", "Архив не собран: " + problems.map(([p, e]) => `«${p.name}» — ${e}`).join("; "));
   const folders = uniqueNames(chosen.map((p) => safeName(p.name)));
-  const total = chosen.reduce((s, p) => s + parseQuantities(p.qtyText).quantities.length, 0);
+  const total = chosen.reduce((s, p) => s + p.labels.length, 0);
   const files = [];
   try {
     for (const [i, p] of chosen.entries()) {
-      const bytes = await templateBytes(p.templateId);
-      const { fields } = state.analysis.get(p.templateId);
-      for (const qty of parseQuantities(p.qtyText).quantities) {
+      const names = uniqueNames(p.labels.map((l) => labelFileName(folders[i], l.name, date)));
+      for (const [k, label] of p.labels.entries()) {
         state.busy = `Готово ${files.length} из ${total}…`;
         render();
-        files.push({ name: labelFileName(folders[i], qty, fields.unit, date), data: await stampLabel(PDFLib, bytes, fields, { quantity: qty, date }) });
+        const bytes = await stampDate(PDFLib, await templateBytes(label.templateId), state.analysis.get(label.templateId).field, date);
+        files.push({ name: names[k], data: bytes });
       }
     }
     download(makeZip(files), `Этикетки_${date}.zip`, "application/zip");
@@ -265,41 +270,42 @@ function h(tag, props = {}, ...children) {
 }
 
 function statusNode(problem) {
-  return problem ? h("span", { className: "status-err" }, problem) : h("span", { className: "status-ok" }, "✓ готов");
+  return problem ? h("span", { className: "status-err" }, problem) : h("span", { className: "status-ok" }, "✓ готова");
 }
 
-function row(p) {
-  const qty = parseQuantities(p.qtyText);
-  const status = h("td", {});
-  const tr = h("tr", {});
-  // Ввод обновляет только эту строку: перерисовка всей таблицы съедала бы нажатие кнопки сразу после ввода.
+function teaCard(p) {
+  const card = h("section", { className: "panel tea" });
+  const summary = h("span", {});
+  // Галочка и название обновляют только эту карточку: перерисовка всей страницы съедала бы следующее нажатие.
   const refresh = () => {
-    const problem = presetProblem(p);
-    status.replaceChildren(statusNode(problem));
-    tr.className = problem && state.checked.has(p.id) ? "problem" : "";
+    const problem = teaProblem(p);
+    summary.replaceChildren(problem ? statusNode(problem) : h("span", { className: "muted" }, plural(p.labels.length, "этикетка", "этикетки", "этикеток")));
+    card.classList.toggle("problem", Boolean(problem) && state.checked.has(p.id));
   };
-  const name = h("input", { className: "input", value: p.name, maxlength: 100, "aria-label": "Название чая", "data-key": `${p.id}:name`,
-    oninput: (e) => { p.name = e.target.value; state.dirty = true; renderTop(); } });
-  const qtyInput = h("input", { className: "input" + (qty.error ? " invalid" : ""), value: p.qtyText, placeholder: "2, 6, 10, 15, 20 или 100, 250", "aria-label": "Количества", "data-key": `${p.id}:qty`,
-    oninput: (e) => { p.qtyText = e.target.value; state.dirty = true; e.target.classList.toggle("invalid", Boolean(parseQuantities(p.qtyText).error)); refresh(); renderTop(); } });
+  const head = h("div", { className: "tea-head" },
+    h("input", { type: "checkbox", checked: state.checked.has(p.id), "aria-label": `Печатать ${p.name}`,
+      onchange: (e) => { e.target.checked ? state.checked.add(p.id) : state.checked.delete(p.id); saveChecked(); refresh(); renderCount(); } }),
+    h("input", { className: "input tea-name", value: p.name, maxlength: 100, "aria-label": "Название чая", "data-key": `${p.id}:name`,
+      oninput: (e) => { p.name = e.target.value; state.dirty = true; renderTop(); } }),
+    summary,
+    h("span", { className: "spacer" }),
+    h("button", { className: "btn secondary", onclick: () => addLabels(p) }, "+ Этикетки"),
+    h("button", { className: "link danger", onclick: () => {
+      if (!confirm(`Удалить «${p.name}» со всеми этикетками? Изменение вступит в силу после «Сохранить изменения».`)) return;
+      state.presets = state.presets.filter((x) => x !== p);
+      state.checked.delete(p.id);
+      saveChecked();
+      markDirty();
+    } }, "Удалить чай"));
+  const list = h("ul", { className: "labels" }, p.labels.map((label) => h("li", {},
+    h("span", { className: "label-name" }, label.name),
+    statusNode(labelProblem(label)),
+    h("span", { className: "spacer" }),
+    h("button", { className: "link", onclick: () => preview(label) }, "Посмотреть"),
+    h("button", { className: "link danger", onclick: () => { p.labels = p.labels.filter((x) => x !== label); markDirty(); } }, "Убрать"))));
   refresh();
-  tr.append(
-    h("td", { className: "c-check" }, h("input", { type: "checkbox", checked: state.checked.has(p.id), "aria-label": `Печатать ${p.name}`,
-      onchange: (e) => { e.target.checked ? state.checked.add(p.id) : state.checked.delete(p.id); saveChecked(); refresh(); renderCount(); } })),
-    h("td", { className: "c-name" }, name),
-    h("td", { className: "c-qty" }, qtyInput),
-    h("td", { className: "c-file" }, h("div", {}, p.templateName), h("button", { className: "link", onclick: () => replaceTemplate(p) }, "Заменить шаблон")),
-    status,
-    h("td", { className: "nowrap" },
-      h("button", { className: "link", onclick: () => preview(p) }, "Посмотреть"),
-      h("button", { className: "link danger", onclick: () => {
-        if (!confirm(`Удалить «${p.name}» из списка? Изменение вступит в силу после «Сохранить изменения».`)) return;
-        state.presets = state.presets.filter((x) => x !== p);
-        state.checked.delete(p.id);
-        saveChecked();
-        markDirty();
-      } }, "Удалить")));
-  return tr;
+  card.append(head, list);
+  return card;
 }
 
 let topEl = null;
@@ -337,7 +343,7 @@ function draw() {
   const busy = Boolean(state.busy);
   topEl = h("div", { className: "top" },
     h("div", {}, h("h1", {}, "Потребительские этикетки"),
-      h("p", { className: "muted" }, "Отметьте чаи, выберите дату фасовки и скачайте архив: по папке на чай, по PDF на каждое количество (до 999 — штуки или граммы, как в шаблоне).")),
+      h("p", { className: "muted" }, "Загрузите заготовки этикеток каждого чая один раз. Для печати: дата фасовки, галочки у нужных чаёв — и архив с датой на каждой этикетке.")),
     h("div", { className: "actions" },
       h("button", { className: "btn secondary", onclick: addTea, disabled: busy }, "+ Добавить чай"),
       h("button", { className: "btn", "data-save": true, onclick: save, disabled: !state.dirty || busy }, state.dirty ? "Сохранить изменения" : "Сохранено")));
@@ -359,10 +365,8 @@ function draw() {
   }
 
   const table = state.presets.length
-    ? h("div", { className: "table-wrap" }, h("table", {},
-        h("thead", {}, h("tr", {}, h("th", {}, ""), h("th", {}, "Чай"), h("th", {}, "Количества"), h("th", {}, "Шаблон"), h("th", {}, "Проверка"), h("th", {}, ""))),
-        h("tbody", {}, state.presets.map(row))))
-    : h("div", { className: "panel empty muted" }, "Пока нет чаёв. Нажмите «+ Добавить чай» и выберите PDF этикетки из Figma.");
+    ? h("div", { className: "teas" }, state.presets.map(teaCard))
+    : h("div", { className: "panel empty muted" }, "Пока нет чаёв. Нажмите «+ Добавить чай» и выберите сразу все PDF-этикетки этого чая.");
 
   app.replaceChildren(topEl, toolbar, ...messages, table);
 }

@@ -22,17 +22,17 @@ h1 { font-family: Georgia, "Times New Roman", serif; font-size: 34px; margin: 6p
 .input.invalid { border-color: var(--red); }
 .alert { background: #fbe9e5; color: var(--red); border-radius: 10px; padding: 10px 12px; margin-bottom: 12px; }
 .ok { background: #e8f1e6; color: var(--green); border-radius: 10px; padding: 10px 12px; margin-bottom: 12px; }
-.table-wrap { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; overflow: auto; }
-table { width: 100%; border-collapse: collapse; font-size: 14px; }
-th { background: #efe8da; text-align: left; padding: 10px 12px; font-weight: 600; white-space: nowrap; }
-td { padding: 8px 12px; border-top: 1px solid var(--line); vertical-align: middle; }
-td.c-check { width: 40px; text-align: center; }
-td.c-check input { width: 18px; height: 18px; }
-td.c-name { min-width: 200px; }
-td.c-qty { min-width: 200px; }
-td.c-file { max-width: 260px; overflow-wrap: anywhere; }
-tr.problem td { background: #fdf1ee; }
 .status-ok { color: var(--green); }
 .status-err { color: var(--red); font-size: 13px; }
 .empty { padding: 24px; text-align: center; }
 @media (max-width: 760px) { .page { padding: 16px 12px 40px; } h1 { font-size: 28px; } }
+/* Чай — карточка с группой этикеток */
+.teas { display: grid; gap: 12px; }
+.tea.problem { border-color: #e6b8ae; background: #fdf1ee; }
+.tea-head { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+.tea-head input[type="checkbox"] { width: 20px; height: 20px; }
+.tea-name { max-width: 320px; font-weight: 600; }
+.spacer { flex: 1; }
+.labels { list-style: none; margin: 10px 0 0; padding: 0; }
+.labels li { display: flex; gap: 12px; align-items: center; padding: 6px 0 6px 32px; border-top: 1px solid var(--line); font-size: 14px; }
+.label-name { overflow-wrap: anywhere; }
