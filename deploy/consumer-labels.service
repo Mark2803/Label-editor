@@ -1,0 +1,13 @@
+[Unit]
+Description=Потребительские этикетки (tea-master-team.ru/management/consumer-labels)
+After=network.target postgresql.service
+
+[Service]
+User=ivanc1539
+WorkingDirectory=/home/ivanc1539/label-editor
+ExecStart=/usr/bin/node --env-file=.env server.js
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
