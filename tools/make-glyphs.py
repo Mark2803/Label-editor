@@ -20,7 +20,14 @@ for ch in CHARS:
     name = cmap[ord(ch)]
     pen = SVGPathPen(glyph_set)
     glyph_set[name].draw(TransformPen(pen, (1, 0, 0, -1, 0, 0)))
-    chars[ch] = {"advance": font["hmtx"][name][0], "path": pen.getCommands()}
+    glyph = font["glyf"][name]
+    has_ink = glyph.numberOfContours != 0
+    chars[ch] = {
+        "advance": font["hmtx"][name][0],
+        "xMin": glyph.xMin if has_ink else 0,
+        "xMax": glyph.xMax if has_ink else 0,
+        "path": pen.getCommands(),
+    }
 
 data = {"unitsPerEm": font["head"].unitsPerEm, "chars": chars}
 with open(sys.argv[2], "w", encoding="utf-8") as out:

@@ -8,6 +8,8 @@ test("контуры: цифры, точка и пробел ABeeZee", () => {
   for (const d of "0123456789") {
     assert.equal(GLYPHS.chars[d].advance, 600);
     assert.match(GLYPHS.chars[d].path, /^M/);
+    const g = GLYPHS.chars[d];
+    assert.ok(g.xMin > 0 && g.xMax < g.advance && g.xMax > g.xMin, `границы ${d}`);
   }
   assert.equal(GLYPHS.chars["."].advance, 300);
   assert.equal(GLYPHS.chars[" "].advance, 300);
