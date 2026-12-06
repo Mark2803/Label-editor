@@ -35,9 +35,19 @@ test("слишком узкий промежуток — QTY_DOES_NOT_FIT", () =
   assert.throws(() => fitQuantity({ size: 11, qtyLeft: 0, qtyRight: 6 }, 99), (e) => e.code === "QTY_DOES_NOT_FIT" && /99/.test(e.message));
 });
 
-test("количество вне 1…99 — BAD_QTY", async () => {
+test("количество вне 1…999 — BAD_QTY", async () => {
   const f = await fieldsP;
-  for (const q of [0, 100, 2.5, NaN]) assert.throws(() => fitQuantity(f, q), (e) => e.code === "BAD_QTY");
+  for (const q of [0, 1000, 2.5, NaN]) assert.throws(() => fitQuantity(f, q), (e) => e.code === "BAD_QTY");
+});
+
+test("три цифры на «Шу» помещаются мельче, но не меньше 6", async () => {
+  const f = await fieldsP;
+  for (const q of [100, 999]) {
+    const { size, x } = fitQuantity(f, q);
+    assert.ok(size >= 6 && size < 11, String(size));
+    const ink = inkBox(String(q), size);
+    assert.ok(x + ink.left >= f.qtyLeft + 0.3 - 1e-9 && x + ink.left + ink.width <= f.qtyRight - 0.3 + 1e-9);
+  }
 });
 
 test("вставка: тот же размер страницы, исходный текст не тронут, файл для просмотра", async () => {

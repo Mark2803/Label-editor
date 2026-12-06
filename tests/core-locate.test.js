@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { locateFields, extractWords, groupWords, LabelError } from "../core.js";
+import { locateFields, extractWords, groupWords, findFields, LabelError } from "../core.js";
 import { loadPdfLib, fixture } from "./helpers.js";
 
 const PDFLib = loadPdfLib();
@@ -16,6 +16,25 @@ test("находит поля на шаблоне «Шу» (эталон — pdf
   near(f.dateX, 187.94 + 3.3, 0.05, "dateX");
   near(f.qtyBaseline, 141, 0.05, "qtyBaseline");
   assert.equal(f.qtyBaseline, f.dateBaseline);
+  assert.equal(f.unit, "шт");
+});
+
+const word = (text, x0, x1, baseline = 141) => ({ text, x0, x1, baseline, size: 11, pageIndex: 0 });
+
+test("нет единицы справа от «Количество:» → FIELD_NOT_FOUND", () => {
+  assert.throws(() => findFields([word("Количество:", 6, 72), word("фасовки:", 128, 180, 120)]), (e) => e.code === "FIELD_NOT_FOUND");
+});
+
+test("единица — любое слово после «Количество:» (граммы)", () => {
+  const f = findFields([word("Количество:", 6, 72), word("г", 90, 96), word("Дата", 100, 125), word("фасовки:", 128, 180)]);
+  assert.equal(f.unit, "г");
+  assert.equal(f.qtyRight, 90);
+});
+
+test("«Вес:» и «Масса нетто:» тоже подходят как подпись количества", () => {
+  const tail = [word("гр.", 60, 75), word("фасовки:", 128, 180, 120)];
+  assert.equal(findFields([word("Вес:", 6, 30), ...tail]).unit, "гр");
+  assert.equal(findFields([word("Масса", 0, 5), word("нетто:", 6, 30), ...tail]).qtyLeft, 30);
 });
 
 test("читает весь текст шаблона словами", async () => {
@@ -25,8 +44,8 @@ test("читает весь текст шаблона словами", async () 
   }
 });
 
-test("нет поля «шт.» → понятная ошибка FIELD_NOT_FOUND", async () => {
-  const bytes = await remapUnicode(fixture("shu.pdf"), "0448", "0449"); // ш → щ
+test("нет подписи «Количество:» → понятная ошибка FIELD_NOT_FOUND", async () => {
+  const bytes = await remapUnicode(fixture("shu.pdf"), "041A", "041B"); // К → Л: «Лоличество:»
   await assert.rejects(locateFields(PDFLib, bytes), (e) => e instanceof LabelError && e.code === "FIELD_NOT_FOUND" && /Количество/.test(e.message));
 });
 

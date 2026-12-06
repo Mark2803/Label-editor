@@ -44,8 +44,8 @@ export function createStore(dataDir) {
       const path = templatePath(p.templateId);
       if (!path || !existsSync(path)) bad(`У «${name}» нет шаблона — загрузите его заново.`);
       const q = p.quantities;
-      if (!Array.isArray(q) || q.length > 30 || !q.every((n) => Number.isInteger(n) && n >= 1 && n <= 99)) {
-        bad(`У «${name}» количества — целые числа от 1 до 99, не больше 30 штук.`);
+      if (!Array.isArray(q) || q.length > 30 || !q.every((n) => Number.isInteger(n) && n >= 1 && n <= 999)) {
+        bad(`У «${name}» количества — целые числа от 1 до 999, не больше 30 штук.`);
       }
       const templateName = String(p.templateName ?? "").slice(0, 200);
       return { id: p.id, name, templateId: p.templateId, templateName, quantities: q };

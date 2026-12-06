@@ -93,6 +93,6 @@ export function uniqueNames(names) {
   });
 }
 
-export function labelFileName(tea, qty, date) {
-  return `${tea}/${tea}_${qty}шт_${date}.pdf`;
+export function labelFileName(tea, qty, unit, date) {
+  return `${tea}/${tea}_${qty}${safeName(unit || "шт")}_${date}.pdf`;
 }

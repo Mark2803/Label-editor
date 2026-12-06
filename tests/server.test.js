@@ -53,7 +53,7 @@ test("больше 10 МБ → 413 TOO_BIG", async () => {
 test("преднастройки: сохранение с верной версией, 409 на устаревшей, файл не тронут", async () => {
   const t = (await (await upload(PDF)).json()).data;
   const start = (await (await api("/presets")).json()).data;
-  const preset = { id: "p_000000000001", name: "Шу пуэр", templateId: t.id, templateName: t.name, quantities: [2, 6, 10] };
+  const preset = { id: "p_000000000001", name: "Шу пуэр", templateId: t.id, templateName: t.name, quantities: [2, 6, 250] };
   const ok = await putPresets(start.version, [preset]);
   assert.equal(ok.status, 200);
   const v = (await ok.json()).data.version;
@@ -72,7 +72,7 @@ test("преднастройки: неверные данные → 400", async 
   const bad = [
     [{ id: "p_000000000002", name: "", templateId: "t_x", templateName: "a", quantities: [2] }],
     [{ id: "p_000000000002", name: "Шу", templateId: "t_000000000000", templateName: "a", quantities: [2] }],
-    [{ id: "p_000000000002", name: "Шу", templateId: "t_000000000000", templateName: "a", quantities: [100] }],
+    [{ id: "p_000000000002", name: "Шу", templateId: "t_000000000000", templateName: "a", quantities: [1000] }],
   ];
   for (const presets of bad) assert.equal((await putPresets(version, presets)).status, 400);
 });

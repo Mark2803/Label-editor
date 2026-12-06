@@ -315,18 +315,20 @@ export async function extractWords(PDFLib, bytes) {
   return doc.getPages().flatMap((page, i) => groupWords(pageGlyphs(PDFLib, doc, page, i)));
 }
 
-/** Координаты полей количества и даты на шаблоне. */
-export async function locateFields(PDFLib, bytes) {
-  const words = await extractWords(PDFLib, bytes);
+const QTY_LABEL = /^(Количество|Вес|Масса|нетто):$/;
+
+/** Поля по словам шаблона. Подпись: «Количество:», «Вес:», «Масса:», «Масса нетто:»;
+ *  единица — первое слово справа на той же строке («шт.», «г», «гр.»). */
+export function findFields(words) {
   const sameLine = (a, b) => a.pageIndex === b.pageIndex && Math.abs(a.baseline - b.baseline) < 0.5;
   let qty = null;
-  for (const w of words.filter((x) => x.text === "Количество:")) {
+  for (const w of words.filter((x) => QTY_LABEL.test(x.text))) {
     const unit = words
-      .filter((x) => sameLine(x, w) && x.x0 > w.x1 - 0.01 && /^шт\.?$/.test(x.text))
+      .filter((x) => sameLine(x, w) && x.x0 > w.x1 - 0.01)
       .sort((a, b) => a.x0 - b.x0)[0];
     if (unit) { qty = { w, unit }; break; }
   }
-  if (!qty) throw new LabelError("FIELD_NOT_FOUND", "В шаблоне не нашлось «Количество: … шт.»");
+  if (!qty) throw new LabelError("FIELD_NOT_FOUND", "В шаблоне не нашлось «Количество: … шт.» (или «Вес: … г»)");
   const date = words.find((x) => x.text === "фасовки:");
   if (!date) throw new LabelError("FIELD_NOT_FOUND", "В шаблоне не нашлось «Дата фасовки:»");
   return {
@@ -335,11 +337,17 @@ export async function locateFields(PDFLib, bytes) {
     qtyLeft: qty.w.x1,
     qtyRight: qty.unit.x0,
     qtyBaseline: qty.w.baseline,
+    unit: qty.unit.text.replace(/\.+$/, ""),
     datePageIndex: date.pageIndex,
     dateX: date.x1 + (GLYPHS.chars[" "].advance / GLYPHS.unitsPerEm) * date.size,
     dateBaseline: date.baseline,
     dateSize: date.size,
   };
+}
+
+/** Координаты полей количества и даты на шаблоне. */
+export async function locateFields(PDFLib, bytes) {
+  return findFields(await extractWords(PDFLib, bytes));
 }
 
 // ---------- Вставка значений ----------
@@ -368,8 +376,8 @@ export function formatDate(iso) {
 
 /** Размер и левый край числа количества: по центру промежутка, при нехватке места — мельче (не меньше 6). */
 export function fitQuantity(fields, quantity) {
-  if (!Number.isInteger(quantity) || quantity < 1 || quantity > 99) {
-    throw new LabelError("BAD_QTY", `Количество «${quantity}» — нужно целое число от 1 до 99.`);
+  if (!Number.isInteger(quantity) || quantity < 1 || quantity > 999) {
+    throw new LabelError("BAD_QTY", `Количество «${quantity}» — нужно целое число от 1 до 999.`);
   }
   const text = String(quantity);
   const room = fields.qtyRight - fields.qtyLeft - 2 * PAD;
