@@ -1,0 +1,102 @@
+// Сервер «Потребительских этикеток»: страница, шаблоны и преднастройки. Node 22 без библиотек.
+import { createServer as createHttpServer } from "node:http";
+import { readFileSync, existsSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { dirname, join } from "node:path";
+import { createStore, StoreError } from "./store.js";
+
+const ROOT = dirname(fileURLToPath(import.meta.url));
+const STATIC = {
+  "": ["index.html", "text/html; charset=utf-8"],
+  "index.html": ["index.html", "text/html; charset=utf-8"],
+  "app.js": ["app.js", "text/javascript; charset=utf-8"],
+  "core.js": ["core.js", "text/javascript; charset=utf-8"],
+  "zip.js": ["zip.js", "text/javascript; charset=utf-8"],
+  "glyphs.js": ["glyphs.js", "text/javascript; charset=utf-8"],
+  "style.css": ["style.css", "text/css; charset=utf-8"],
+  "lib/pdf-lib.min.js": ["lib/pdf-lib.min.js", "text/javascript; charset=utf-8"],
+};
+const MAX_TEMPLATE = 10 * 1024 * 1024;
+const MAX_JSON = 1024 * 1024;
+
+const send = (res, status, body, type = "application/json; charset=utf-8", headers = {}) => {
+  res.writeHead(status, { "Content-Type": type, "Cache-Control": "no-cache", "X-Content-Type-Options": "nosniff", ...headers });
+  res.end(body);
+};
+const json = (res, status, data, headers) => send(res, status, JSON.stringify({ data }), undefined, headers);
+const fail = (res, status, code, message) => send(res, status, JSON.stringify({ error: { code, message } }));
+
+function readBody(req, limit) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    req.on("data", (c) => {
+      size += c.length;
+      if (size > limit) { reject(new StoreError(413, "TOO_BIG", "Файл больше 10 МБ.")); req.resume(); return; }
+      chunks.push(c);
+    });
+    req.on("end", () => resolve(Buffer.concat(chunks)));
+    req.on("error", reject);
+  });
+}
+
+async function readJson(req) {
+  try {
+    return JSON.parse((await readBody(req, MAX_JSON)).toString("utf8"));
+  } catch (e) {
+    if (e instanceof StoreError) throw e;
+    throw new StoreError(400, "BAD_JSON", "Неверный запрос.");
+  }
+}
+
+export function createServer({ store, auth, base = "/management/consumer-labels" }) {
+  async function handleApi(req, res, path) {
+    const m = req.method;
+    if (path === "/me" && m === "GET") return json(res, 200, { authenticated: auth.sessionOk(req) });
+    if (path === "/login" && m === "POST") {
+      const { token } = await readJson(req);
+      const session = await auth.login(typeof token === "string" ? token : "");
+      if (!session) return fail(res, 401, "BAD_TOKEN", "Ссылка устарела. Откройте инструмент заново из Менеджмента.");
+      return json(res, 200, { authenticated: true }, { "Set-Cookie": session.cookie });
+    }
+    if (!auth.sessionOk(req)) return fail(res, 401, "NO_SESSION", "Сеанс истёк. Откройте инструмент заново из Менеджмента.");
+
+    if (path === "/presets" && m === "GET") return json(res, 200, store.listPresets());
+    if (path === "/presets" && m === "PUT") {
+      const body = await readJson(req);
+      const version = store.savePresets(body?.baseVersion, body?.presets);
+      try { store.gcTemplates(); } catch (e) { console.error("Очистка шаблонов не удалась", e); }
+      return json(res, 200, { version });
+    }
+    if (path === "/templates" && m === "POST") {
+      const bytes = await readBody(req, MAX_TEMPLATE);
+      if (bytes.subarray(0, 4).toString("latin1") !== "%PDF") return fail(res, 400, "NOT_PDF", "Это не PDF-файл.");
+      let name = "шаблон.pdf";
+      try { name = decodeURIComponent(req.headers["x-file-name"] ?? name); } catch { /* имя по умолчанию */ }
+      return json(res, 200, store.addTemplate(name, bytes));
+    }
+    const t = /^\/templates\/([^/]+)$/.exec(path);
+    if (t && m === "GET") {
+      const bytes = store.readTemplate(t[1]);
+      return bytes ? send(res, 200, bytes, "application/pdf") : fail(res, 404, "NOT_FOUND", "Шаблон не найден.");
+    }
+    if (t && m === "DELETE") { store.deleteTemplate(t[1]); return json(res, 200, { deleted: true }); }
+    return fail(res, 404, "NOT_FOUND", "Нет такого адреса.");
+  }
+
+  return createHttpServer(async (req, res) => {
+    try {
+      const url = new URL(req.url, "http://x");
+      if (!url.pathname.startsWith(`${base}/`)) return fail(res, 404, "NOT_FOUND", "Нет такого адреса.");
+      const path = url.pathname.slice(base.length);
+      if (path.startsWith("/api/")) return await handleApi(req, res, path.slice(4));
+      const entry = Object.hasOwn(STATIC, path.slice(1)) ? STATIC[path.slice(1)] : null;
+      if (req.method !== "GET" || !entry || !existsSync(join(ROOT, entry[0]))) return send(res, 404, "Не найдено", "text/plain; charset=utf-8");
+      return send(res, 200, readFileSync(join(ROOT, entry[0])), entry[1]);
+    } catch (e) {
+      if (e instanceof StoreError) return fail(res, e.status, e.code, e.message);
+      console.error(e);
+      return fail(res, 500, "INTERNAL", "Ошибка на сервере. Попробуйте ещё раз.");
+    }
+  });
+}
