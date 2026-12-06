@@ -3,9 +3,11 @@ import { readFileSync } from "node:fs";
 
 const require = createRequire(import.meta.url);
 
-/** pdf-lib из lib/ (тот же файл, что грузит страница). */
+/** pdf-lib из lib/ (тот же файл, что грузит страница): как в браузере, через глобальный PDFLib. */
 export function loadPdfLib() {
-  return require("../lib/pdf-lib.min.js");
+  globalThis.self ??= globalThis;
+  require("../lib/pdf-lib.min.js");
+  return globalThis.PDFLib;
 }
 
 export function fixture(name) {
