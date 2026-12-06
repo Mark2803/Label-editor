@@ -43,7 +43,9 @@
    ```
    cp deploy/nginx-consumer-labels.conf /home/ivanc1539/conf/web/tea-master-team.ru/nginx.ssl.conf_consumer-labels
    nginx -t && systemctl reload nginx
+   sleep 3; curl -s https://tea-master-team.ru/management/consumer-labels/api/me; echo
    ```
+   Ответ `{"data":{"authenticated":false}}`. Сразу после `reload` nginx ещё несколько секунд может отдавать страницу «Менеджмента» — поэтому пауза.
 6. Карточка в админке появится после обычной выкладки TeaMarketV2 (ветка `рефакторинг`, backend: шаги 1–2 из её CLAUDE.md).
 7. Проверка: админка → Менеджмент → PIN → «Потребительские этикетки» → «+ Добавить чай».
 
