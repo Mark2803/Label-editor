@@ -1,6 +1,6 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, existsSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, existsSync, writeFileSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createStore } from "../store.js";
@@ -100,6 +100,30 @@ test("старые преднастройки (один шаблон + коли�
   const t = store.addTemplate("Габа.pdf", PDF);
   writeFileSync(join(dir, "presets.json"), JSON.stringify({ version: 3, presets: [{ id: "p_000000000009", name: "Габа", templateId: t.id, templateName: "Габа.pdf", quantities: [2, 6] }] }));
   assert.deepEqual(store.listPresets(), { version: 3, presets: [{ id: "p_000000000009", name: "Габа", labels: [{ templateId: t.id, name: "Габа.pdf" }] }] });
+});
+
+test("сохранение не удаляет загруженные этикетки, даже не попавшие в чай и старые", async () => {
+  const orphan = (await (await upload(PDF, "Габа 6 шт.pdf")).json()).data;
+  const file = join(dataDir, "templates", `${orphan.id}.pdf`);
+  utimesSync(file, new Date(2020, 0, 1), new Date(2020, 0, 1)); // «загружен давно»
+  const { version, presets } = (await (await api("/presets")).json()).data;
+  assert.equal((await putPresets(version, presets)).status, 200);
+  assert.equal(existsSync(file), true);
+});
+
+test("изменения пишутся в журнал службы: что, с каким ответом", async () => {
+  const lines = [];
+  const orig = console.log;
+  console.log = (...a) => lines.push(a.join(" "));
+  try {
+    await upload(PDF, "Шу 2 шт.pdf");
+    const { version } = (await (await api("/presets")).json()).data;
+    await putPresets(version - 1, []);
+  } finally {
+    console.log = orig;
+  }
+  assert.ok(lines.some((l) => /POST \/templates 200 .*Шу 2 шт\.pdf/.test(l)), lines.join("\n"));
+  assert.ok(lines.some((l) => /PUT \/presets 409/.test(l)), lines.join("\n"));
 });
 
 test("без сессии: /me — не вошёл, /presets — 401 NO_SESSION", async () => {

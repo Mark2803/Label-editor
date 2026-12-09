@@ -1,6 +1,6 @@
 // Хранение на диске: заготовки этикеток (data/templates/<id>.pdf) и чаи — группы этикеток (data/presets.json).
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 export class StoreError extends Error {
@@ -90,15 +90,5 @@ export function createStore(dataDir) {
     unlinkSync(path);
   }
 
-  /** Удаляет шаблоны, на которые не ссылается ни одна преднастройка и которые старше maxAgeMs. */
-  function gcTemplates(maxAgeMs = 3600_000) {
-    const used = usedTemplates();
-    for (const file of readdirSync(templatesDir)) {
-      const id = file.replace(/\.pdf$/, "");
-      const path = templatePath(id);
-      if (path && !used.has(id) && Date.now() - statSync(path).mtimeMs > maxAgeMs) unlinkSync(path);
-    }
-  }
-
-  return { listPresets, savePresets, addTemplate, readTemplate, deleteTemplate, gcTemplates };
+  return { listPresets, savePresets, addTemplate, readTemplate, deleteTemplate };
 }

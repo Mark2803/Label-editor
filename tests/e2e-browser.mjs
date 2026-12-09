@@ -25,40 +25,53 @@ await page.goto(URL);
 await page.getByText("Пока нет чаёв").waitFor();
 const [chooser] = await Promise.all([page.waitForEvent("filechooser"), button(page, "+ Добавить чай").click()]);
 await chooser.setFiles(files);
-await page.getByText("3 этикетки").waitFor({ timeout: 15000 });
+await page.getByText("Всё сохранено").waitFor({ timeout: 15000 });
+console.log("кнопки «Сохранить» нет:", await page.getByRole("button", { name: "Сохранить изменения" }).count() === 0);
 console.log("название чая из имён файлов:", await page.locator('input[aria-label="Название чая"]').inputValue());
-console.log("порядок:", await page.locator(".label-name").allTextContents());
-await page.locator('input[aria-label="Название чая"]').fill("Шу с травами");
-await button(page, "Сохранить изменения").click();
-await page.getByText("Сохранено.").waitFor();
+console.log("новый чай раскрыт:", await page.locator(".label-name").allTextContents());
+
+// Без единого нажатия «Сохранить» — перезагрузка: всё на месте
 await page.reload();
 await page.getByText("3 этикетки").waitFor({ timeout: 15000 });
-console.log("после перезагрузки:", await page.locator('input[aria-label="Название чая"]').inputValue(), await page.locator(".status-ok").count(), "готовы");
+console.log("после перезагрузки свёрнут:", await page.locator(".label-name").count() === 0);
+await page.getByRole("button", { name: /Шу/ }).first().click();
+console.log("раскрыт по клику:", await page.locator(".label-name").allTextContents());
 
-await page.locator('input[type="date"]').fill("2026-12-07");
+// Переименование сохраняется само
+await page.locator('input[aria-label="Название чая"]').fill("Шу с травами");
+await page.getByText("Всё сохранено").waitFor({ timeout: 5000 });
+await page.waitForTimeout(1500);
+await page.getByText("Всё сохранено").waitFor({ timeout: 5000 });
+await page.reload();
+await page.getByText("3 этикетки").waitFor({ timeout: 15000 });
+console.log("название после перезагрузки:", await page.locator('input[aria-label="Название чая"]').inputValue());
+
+await page.locator('input[type="date"]').fill("2026-12-09");
 const [dl] = await Promise.all([page.waitForEvent("download"), button(page, "Применить — скачать архив").click()]);
 await dl.saveAs("/tmp/e2e.zip");
 console.log("архив:", dl.suggestedFilename());
 console.log(execFileSync("unzip", ["-Z1", "/tmp/e2e.zip"], { encoding: "utf8" }).trim());
 await page.getByText(/Архив готов/).waitFor();
+
+// Убрать этикетку — сохраняется само
+await page.getByRole("button", { name: /Шу с травами/ }).first().click();
+await page.locator(".labels li").first().getByRole("button", { name: "Убрать" }).click();
+await page.getByText("Всё сохранено").waitFor({ timeout: 5000 });
+await page.reload();
+await page.getByText("2 этикетки").waitFor({ timeout: 15000 });
+console.log("после «Убрать» и перезагрузки: 2 этикетки");
+await page.getByRole("button", { name: /Шу с травами/ }).first().click();
 await page.screenshot({ path: "/tmp/e2e-page.png" });
 
-// Убрать одну этикетку и сохранить
-await page.locator(".labels li").first().getByRole("button", { name: "Убрать" }).click();
-await button(page, "Сохранить изменения").click();
-await page.getByText("Сохранено.").waitFor();
-console.log("после «Убрать»:", await page.locator(".label-name").allTextContents());
-
-// Вторая вкладка с устаревшей версией → предупреждение
+// Вторая вкладка с устаревшей версией → понятное предупреждение
 const p2 = await ctx.newPage();
 await p2.goto(URL);
 await p2.getByText("2 этикетки").waitFor({ timeout: 15000 });
 await page.locator('input[aria-label="Название чая"]').fill("Шу");
-await button(page, "Сохранить изменения").click();
-await page.getByText("Сохранено.").waitFor();
+await page.waitForTimeout(1500);
 await p2.locator('input[aria-label="Название чая"]').fill("Другое");
-await button(p2, "Сохранить изменения").click();
-await p2.getByText(/другой вкладке/).waitFor();
+await p2.locator(".alert").getByText(/другой вкладке/).waitFor({ timeout: 5000 });
+console.log("строка состояния:", await p2.locator(".save-status").innerText());
 console.log("409 во второй вкладке: ок");
-console.log("ошибки страницы:", errors);
+console.log("ошибки страницы:", errors.filter((e) => !/404/.test(e)));
 await browser.close();

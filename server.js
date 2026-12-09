@@ -24,7 +24,10 @@ const send = (res, status, body, type = "application/json; charset=utf-8", heade
   res.end(body);
 };
 const json = (res, status, data, headers) => send(res, status, JSON.stringify({ data }), undefined, headers);
-const fail = (res, status, code, message) => send(res, status, JSON.stringify({ error: { code, message } }));
+const fail = (res, status, code, message) => {
+  res.errorCode = code;
+  send(res, status, JSON.stringify({ error: { code, message } }));
+};
 
 function readBody(req, limit) {
   return new Promise((resolve, reject) => {
@@ -65,7 +68,8 @@ export function createServer({ store, auth, base = "/management/consumer-labels"
     if (path === "/presets" && m === "PUT") {
       const body = await readJson(req);
       const version = store.savePresets(body?.baseVersion, body?.presets);
-      try { store.gcTemplates(); } catch (e) { console.error("Очистка шаблонов не удалась", e); }
+      const teas = Array.isArray(body?.presets) ? body.presets : [];
+      res.logDetail = `версия ${version}: ${teas.length} чаёв, ${teas.reduce((n, p) => n + (p.labels?.length ?? 0), 0)} этикеток`;
       return json(res, 200, { version });
     }
     if (path === "/templates" && m === "POST") {
@@ -73,7 +77,9 @@ export function createServer({ store, auth, base = "/management/consumer-labels"
       if (bytes.subarray(0, 4).toString("latin1") !== "%PDF") return fail(res, 400, "NOT_PDF", "Это не PDF-файл.");
       let name = "шаблон.pdf";
       try { name = decodeURIComponent(req.headers["x-file-name"] ?? name); } catch { /* имя по умолчанию */ }
-      return json(res, 200, store.addTemplate(name, bytes));
+      const t = store.addTemplate(name, bytes);
+      res.logDetail = `${t.id} «${t.name}»`;
+      return json(res, 200, t);
     }
     const t = /^\/templates\/([^/]+)$/.exec(path);
     if (t && m === "GET") {
@@ -89,7 +95,13 @@ export function createServer({ store, auth, base = "/management/consumer-labels"
       const url = new URL(req.url, "http://x");
       if (!url.pathname.startsWith(`${base}/`)) return fail(res, 404, "NOT_FOUND", "Нет такого адреса.");
       const path = url.pathname.slice(base.length);
-      if (path.startsWith("/api/")) return await handleApi(req, res, path.slice(4));
+      if (path.startsWith("/api/")) {
+        // Журнал службы (journalctl -u consumer-labels): каждое изменение и ответ — чтобы потеря данных не была загадкой.
+        if (req.method !== "GET") {
+          res.on("finish", () => console.log(`${req.method} ${path.slice(4)} ${res.statusCode} ${res.errorCode ?? ""} ${res.logDetail ?? ""}`.trim()));
+        }
+        return await handleApi(req, res, path.slice(4));
+      }
       const entry = Object.hasOwn(STATIC, path.slice(1)) ? STATIC[path.slice(1)] : null;
       if (req.method !== "GET" || !entry || !existsSync(join(ROOT, entry[0]))) return send(res, 404, "Не найдено", "text/plain; charset=utf-8");
       return send(res, 200, readFileSync(join(ROOT, entry[0])), entry[1]);

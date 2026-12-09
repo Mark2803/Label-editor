@@ -17,6 +17,9 @@ const state = {
   message: null,       // { kind: "alert" | "ok", text, reload? }
   busy: "",
   sessionLost: false,
+  save: "saved",       // "saved" | "saving" | "error" — автосохранение
+  saveError: "",
+  open: new Set(),     // раскрытые чаи
 };
 
 // ---------- API ----------
@@ -82,10 +85,55 @@ function loadChecked() {
   try { return new Set(JSON.parse(localStorage.getItem(CHECKED_KEY) ?? "[]")); } catch { return new Set(); }
 }
 
-function markDirty() {
+// ---------- Автосохранение ----------
+// Любое изменение сразу уходит на сервер: отдельной кнопки «Сохранить» нет (её легко не нажать — так терялись этикетки).
+
+let saveTimer = null;
+let saving = false;
+let saveAgain = false;
+
+/** Изменение структуры (чай, этикетки) — сохранить сразу. */
+function commit() {
   state.dirty = true;
   state.message = null;
+  scheduleSave(0);
   render();
+}
+
+function scheduleSave(delayMs) {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(saveNow, delayMs);
+}
+
+async function saveNow() {
+  if (saving) { saveAgain = true; return; }
+  const empty = state.presets.find((p) => !p.name.trim());
+  if (empty) { state.save = "error"; state.saveError = "у чая пустое название — впишите его"; renderTop(); return; }
+  saving = true;
+  saveAgain = false;
+  state.save = "saving";
+  renderTop();
+  try {
+    const presets = state.presets.map((p) => ({ id: p.id, name: p.name.trim(), labels: p.labels }));
+    const { version } = await api("presets", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ baseVersion: state.version, presets }) });
+    state.version = version;
+    state.save = "saved";
+    state.saveError = "";
+    if (!saveAgain) state.dirty = false;
+  } catch (e) {
+    saveAgain = false;
+    state.save = "error";
+    state.saveError = e.message || "сервер не ответил";
+    if (e instanceof ApiError && e.status === 409) {
+      state.saveError = "открыта другая вкладка с этим инструментом";
+      show("alert", "Чаи уже изменены в другой вкладке. Нажмите «Обновить страницу» — подтянутся последние данные, затем повторите изменение здесь.", { reload: true });
+    }
+    if (e instanceof ApiError && e.status === 401) render();
+  } finally {
+    saving = false;
+    renderTop();
+    if (saveAgain) saveNow();
+  }
 }
 
 function show(kind, text, extra = {}) {
@@ -120,24 +168,32 @@ function pickPdfs() {
   });
 }
 
-/** Загружает выбранные PDF на сервер; возвращает этикетки { templateId, name } в порядке имён (1, 2, 10 — по числам). */
+/** Загружает выбранные PDF на сервер; возвращает этикетки { templateId, name } в порядке имён (1, 2, 10 — по числам).
+ *  Не загрузившиеся файлы перечисляются в сообщении, загрузившиеся не теряются. */
 async function uploadLabels() {
   const files = (await pickPdfs()).sort((x, y) => x.name.localeCompare(y.name, "ru", { numeric: true }));
   const labels = [];
+  const failed = [];
   for (const [i, file] of files.entries()) {
     state.busy = `Загружаю ${i + 1} из ${files.length}…`;
-    render();
-    const bytes = new Uint8Array(await file.arrayBuffer());
-    const t = await api("templates", {
-      method: "POST",
-      headers: { "Content-Type": "application/pdf", "X-File-Name": encodeURIComponent(file.name) },
-      body: bytes,
-    });
-    state.templates.set(t.id, bytes);
-    labels.push({ templateId: t.id, name: t.name });
-    analyze(t.id);
+    renderTop();
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const t = await api("templates", {
+        method: "POST",
+        headers: { "Content-Type": "application/pdf", "X-File-Name": encodeURIComponent(file.name) },
+        body: bytes,
+      });
+      state.templates.set(t.id, bytes);
+      labels.push({ templateId: t.id, name: t.name });
+      analyze(t.id);
+    } catch (e) {
+      failed.push(`${file.name} — ${e.message}`);
+      if (e instanceof ApiError && e.status === 401) break;
+    }
   }
   state.busy = "";
+  if (failed.length) show("alert", `Не загрузились: ${failed.join("; ")}`);
   return labels;
 }
 
@@ -153,44 +209,38 @@ function teaNameFrom(names) {
 }
 
 async function addTea() {
-  try {
-    const labels = await uploadLabels();
-    if (!labels.length) { render(); return; }
-    const p = { id: newPresetId(), name: teaNameFrom(labels.map((l) => l.name)), labels };
-    state.presets.push(p);
-    state.checked.add(p.id);
-    saveChecked();
-    markDirty();
-  } catch (e) { state.busy = ""; report(e); }
+  const labels = await uploadLabels();
+  if (!labels.length) { render(); return; }
+  const p = { id: newPresetId(), name: teaNameFrom(labels.map((l) => l.name)), labels };
+  state.presets.push(p);
+  state.checked.add(p.id);
+  state.open.add(p.id);
+  saveChecked();
+  commit();
 }
 
 async function addLabels(p) {
-  try {
-    const labels = await uploadLabels();
-    if (!labels.length) { render(); return; }
-    p.labels.push(...labels);
-    markDirty();
-  } catch (e) { state.busy = ""; report(e); }
+  const labels = await uploadLabels();
+  if (!labels.length) { render(); return; }
+  p.labels.push(...labels);
+  state.open.add(p.id);
+  commit();
 }
 
-async function save() {
-  for (const p of state.presets) {
-    if (!p.name.trim()) return show("alert", "У одного из чаёв пустое название.");
-    if (!p.labels.length) return show("alert", `У «${p.name}» нет этикеток — добавьте PDF или удалите чай.`);
+function removeTea(p) {
+  state.presets = state.presets.filter((x) => x !== p);
+  state.checked.delete(p.id);
+  saveChecked();
+  commit();
+}
+
+function removeLabel(p, label) {
+  if (p.labels.length === 1) {
+    if (confirm(`Это последняя этикетка «${p.name}». Удалить чай целиком?`)) removeTea(p);
+    return;
   }
-  state.busy = "Сохраняю…";
-  render();
-  try {
-    const presets = state.presets.map((p) => ({ id: p.id, name: p.name.trim(), labels: p.labels }));
-    const { version } = await api("presets", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ baseVersion: state.version, presets }) });
-    state.version = version;
-    state.dirty = false;
-    state.busy = "";
-    show("ok", "Сохранено.");
-  } catch (e) {
-    state.busy = "";
-    report(e);
-  }
+  p.labels = p.labels.filter((x) => x !== label);
+  commit();
 }
 
 function download(bytes, name, type) {
@@ -274,7 +324,8 @@ function statusNode(problem) {
 }
 
 function teaCard(p) {
-  const card = h("section", { className: "panel tea" });
+  const isOpen = state.open.has(p.id);
+  const card = h("section", { className: "panel tea" + (isOpen ? " open" : "") });
   const summary = h("span", {});
   // Галочка и название обновляют только эту карточку: перерисовка всей страницы съедала бы следующее нажатие.
   const refresh = () => {
@@ -282,29 +333,29 @@ function teaCard(p) {
     summary.replaceChildren(problem ? statusNode(problem) : h("span", { className: "muted" }, plural(p.labels.length, "этикетка", "этикетки", "этикеток")));
     card.classList.toggle("problem", Boolean(problem) && state.checked.has(p.id));
   };
+  const toggle = () => { isOpen ? state.open.delete(p.id) : state.open.add(p.id); render(); };
   const head = h("div", { className: "tea-head" },
     h("input", { type: "checkbox", checked: state.checked.has(p.id), "aria-label": `Печатать ${p.name}`,
       onchange: (e) => { e.target.checked ? state.checked.add(p.id) : state.checked.delete(p.id); saveChecked(); refresh(); renderCount(); } }),
+    h("button", { className: "toggle", onclick: toggle, "aria-expanded": isOpen ? "true" : "false", "aria-label": `${isOpen ? "Свернуть" : "Развернуть"} ${p.name}` }, isOpen ? "▾" : "▸"),
     h("input", { className: "input tea-name", value: p.name, maxlength: 100, "aria-label": "Название чая", "data-key": `${p.id}:name`,
-      oninput: (e) => { p.name = e.target.value; state.dirty = true; renderTop(); } }),
-    summary,
+      oninput: (e) => { p.name = e.target.value; state.dirty = true; scheduleSave(800); } }),
+    h("button", { className: "link summary", onclick: toggle }, summary),
     h("span", { className: "spacer" }),
     h("button", { className: "btn secondary", onclick: () => addLabels(p) }, "+ Этикетки"),
     h("button", { className: "link danger", onclick: () => {
-      if (!confirm(`Удалить «${p.name}» со всеми этикетками? Изменение вступит в силу после «Сохранить изменения».`)) return;
-      state.presets = state.presets.filter((x) => x !== p);
-      state.checked.delete(p.id);
-      saveChecked();
-      markDirty();
+      if (confirm(`Удалить «${p.name}» со всеми этикетками?`)) removeTea(p);
     } }, "Удалить чай"));
-  const list = h("ul", { className: "labels" }, p.labels.map((label) => h("li", {},
-    h("span", { className: "label-name" }, label.name),
-    statusNode(labelProblem(label)),
-    h("span", { className: "spacer" }),
-    h("button", { className: "link", onclick: () => preview(label) }, "Посмотреть"),
-    h("button", { className: "link danger", onclick: () => { p.labels = p.labels.filter((x) => x !== label); markDirty(); } }, "Убрать"))));
   refresh();
-  card.append(head, list);
+  card.append(head);
+  if (isOpen) {
+    card.append(h("ul", { className: "labels" }, p.labels.map((label) => h("li", {},
+      h("span", { className: "label-name" }, label.name),
+      statusNode(labelProblem(label)),
+      h("span", { className: "spacer" }),
+      h("button", { className: "link", onclick: () => preview(label) }, "Посмотреть"),
+      h("button", { className: "link danger", onclick: () => removeLabel(p, label) }, "Убрать")))));
+  }
   return card;
 }
 
@@ -314,12 +365,19 @@ function renderCount() {
   if (countEl && !state.busy) countEl.textContent = `Отмечено: ${state.presets.filter((p) => state.checked.has(p.id)).length} из ${state.presets.length}`;
 }
 
-function renderTop() {
-  const saveBtn = topEl?.querySelector("[data-save]");
-  if (saveBtn) {
-    saveBtn.disabled = !state.dirty || Boolean(state.busy);
-    saveBtn.textContent = state.dirty ? "Сохранить изменения" : "Сохранено";
+function saveStatusNode() {
+  if (state.busy) return h("span", { className: "muted" }, state.busy);
+  if (state.save === "saving" || (state.dirty && state.save !== "error")) return h("span", { className: "muted" }, "Сохраняю…");
+  if (state.save === "error") {
+    return h("span", { className: "save-error" }, `Не сохранено: ${state.saveError.replace(/[.\s]+$/, "")}. `,
+      h("button", { className: "link", onclick: () => scheduleSave(0) }, "Повторить"));
   }
+  return h("span", { className: "status-ok" }, "✓ Всё сохранено");
+}
+
+function renderTop() {
+  const el = topEl?.querySelector("[data-save-status]");
+  if (el) el.replaceChildren(saveStatusNode());
 }
 
 /** Перерисовка всей страницы с сохранением поля, где стоит курсор (иначе ввод и Tab теряют фокус). */
@@ -346,7 +404,7 @@ function draw() {
       h("p", { className: "muted" }, "Загрузите заготовки этикеток каждого чая один раз. Для печати: дата фасовки, галочки у нужных чаёв — и архив с датой на каждой этикетке.")),
     h("div", { className: "actions" },
       h("button", { className: "btn secondary", onclick: addTea, disabled: busy }, "+ Добавить чай"),
-      h("button", { className: "btn", "data-save": true, onclick: save, disabled: !state.dirty || busy }, state.dirty ? "Сохранить изменения" : "Сохранено")));
+      h("span", { className: "save-status", "data-save-status": true }, saveStatusNode())));
 
   const toolbar = h("div", { className: "panel toolbar" },
     h("label", { className: "field" }, "Дата фасовки",
@@ -361,7 +419,7 @@ function draw() {
   if (state.sessionLost) messages.push(h("div", { className: "alert" }, "Сеанс истёк. Откройте инструмент заново из «Менеджмента». Несохранённые изменения на этой странице пропадут при закрытии."));
   if (state.message) {
     messages.push(h("div", { className: state.message.kind }, state.message.text,
-      state.message.reload ? h("button", { className: "link", onclick: () => { if (!state.dirty || confirm("Несохранённые изменения пропадут. Обновить?")) loadPresets().catch(report); } }, " Обновить") : null));
+      state.message.reload ? h("button", { className: "link", onclick: () => { state.message = null; state.save = "saved"; loadPresets().catch(report); } }, " Обновить страницу") : null));
   }
 
   const table = state.presets.length
@@ -373,7 +431,7 @@ function draw() {
 
 // ---------- Запуск ----------
 
-window.addEventListener("beforeunload", (e) => { if (state.dirty) e.preventDefault(); });
+window.addEventListener("beforeunload", (e) => { if (state.dirty || saving || state.busy) e.preventDefault(); });
 
 (async () => {
   const token = new URLSearchParams(location.hash.slice(1)).get("t");
